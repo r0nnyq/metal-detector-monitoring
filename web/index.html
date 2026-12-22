@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мониторинг металлодетекторов</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M6 28V6h20v22' fill='none' stroke='%23257de0' stroke-width='5'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">Мониторинг металлодетекторов</a>
+  <nav><a href="#/" data-nav="fleet">Устройства</a><a href="#/incidents" data-nav="incidents">Отклонения</a><a href="#/quality" data-nav="quality">Точность</a><a href="#/settings" data-nav="settings" id="nav-settings" hidden>Настройки</a></nav>
+  <span class="clock" id="clock" aria-live="off"></span>
+  <div class="who" id="who"></div>
+</header>
+<main id="view"></main>
+<div id="error" class="error" role="alert" hidden></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<script src="vendor/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

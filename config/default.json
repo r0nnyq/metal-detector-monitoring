@@ -1,0 +1,103 @@
+{
+  "sampling_minutes": 5,
+  "offline_after_minutes": 30,
+  "parameters": [
+    {"key": "supply_voltage", "name": "Напряжение питания", "unit": "В",    "group": "Питание",    "nominal": 24.0,  "noise": 0.08,  "warn": [22.8, 25.2], "crit": [21.6, 26.4], "digits": 2},
+    {"key": "psu_ripple",     "name": "Пульсации питания",  "unit": "мВ",   "group": "Питание",    "nominal": 40.0,  "noise": 3.0,   "warn": [null, 80],   "crit": [null, 120],  "digits": 1},
+    {"key": "tx_current",     "name": "Ток передатчика",    "unit": "А",    "group": "Передатчик", "nominal": 1.50,  "noise": 0.012, "warn": [1.35, 1.65], "crit": [1.20, 1.80], "digits": 3},
+    {"key": "tx_frequency",   "name": "Частота возбуждения","unit": "кГц",  "group": "Передатчик", "nominal": 10.0,  "noise": 0.004, "warn": [9.95, 10.05],"crit": [9.90, 10.10],"digits": 3},
+    {"key": "rx_noise",       "name": "Шум приёмника",      "unit": "мкВ",  "group": "Приёмник",   "nominal": 12.0,  "noise": 0.9,   "warn": [null, 25],   "crit": [null, 40],   "digits": 1},
+    {"key": "coil_balance",   "name": "Разбаланс катушек",  "unit": "мВ",   "group": "Приёмник",   "nominal": 3.0,   "noise": 0.2,   "warn": [null, 8],    "crit": [null, 15],   "digits": 2},
+    {"key": "phase_offset",   "name": "Сдвиг фазы",         "unit": "°",    "group": "Приёмник",   "nominal": 0.0,   "noise": 0.12,  "warn": [-1.5, 1.5],  "crit": [-3.0, 3.0],  "digits": 2},
+    {"key": "board_temp",     "name": "Температура платы",  "unit": "°C",   "group": "Температура","nominal": 38.0,  "noise": 0.4,   "warn": [null, 60],   "crit": [null, 70],   "digits": 1},
+    {"key": "ambient_temp",   "name": "Температура среды",  "unit": "°C",   "group": "Температура","nominal": 22.0,  "noise": 0.3,   "warn": [5, 40],      "crit": [0, 45],      "digits": 1},
+    {"key": "fan_rpm",        "name": "Обороты вентилятора","unit": "об/мин","group": "Температура","nominal": 3000,  "noise": 35,    "warn": [2400, null], "crit": [1500, null], "digits": 0},
+    {"key": "cpu_load",       "name": "Загрузка процессора","unit": "%",    "group": "Контроллер", "nominal": 35.0,  "noise": 3.0,   "warn": [null, 80],   "crit": [null, 95],   "digits": 0},
+    {"key": "comm_errors",    "name": "Ошибки связи",       "unit": "шт/5 мин","group": "Контроллер","nominal": 0.05, "noise": 0.25, "warn": [null, 3],    "crit": [null, 10],   "digits": 0}
+  ],
+  "analysis": {
+    "baseline_days": 7,
+    "relearn_days": 2,
+    "sensitivity": {"low": 1.6, "normal": 1.0, "high": 0.8},
+    "min_baseline_samples": 500,
+    "window_days": 4,
+    "smooth_samples": 12,
+    "z_warn": 5.0,
+    "min_run_samples": 6,
+    "merge_gap_samples": 24,
+    "incident_gap_hours": 20,
+    "trend_windows_hours": [24, 48, 72],
+    "trend_min_r2": 0.8,
+    "trend_min_change_z": 4.0,
+    "trend_horizon_hours": 240,
+    "ml_quantile": 0.998,
+    "ml_margin": 1.25
+  },
+  "faults": [
+    {
+      "code": "OSC_DRIFT",
+      "title": "Дрейф частоты задающего генератора",
+      "signature": {"tx_frequency": 0, "phase_offset": 0},
+      "require": ["tx_frequency"],
+      "recommendation": "Выполнить калибровку частоты возбуждения. Если уход частоты повторится, заменить кварцевый резонатор или плату генератора. После ремонта проверить чувствительность на контрольных образцах.",
+      "impact": "Снижается точность дискриминации металлов."
+    },
+    {
+      "code": "COOLING_FAILURE",
+      "title": "Неисправность системы охлаждения",
+      "signature": {"fan_rpm": -1, "board_temp": 1},
+      "require": ["fan_rpm"],
+      "recommendation": "Проверить питание и подшипники вентилятора, очистить радиатор и фильтр от пыли. При остановке вентилятора заменить его и не эксплуатировать устройство до снижения температуры платы.",
+      "impact": "Перегрев ускоряет износ электронных компонентов и может привести к аварийному отключению."
+    },
+    {
+      "code": "PSU_DEGRADATION",
+      "title": "Деградация блока питания",
+      "signature": {"psu_ripple": 1, "supply_voltage": -1, "rx_noise": 1},
+      "require": ["psu_ripple"],
+      "recommendation": "Проверить электролитические конденсаторы выходного фильтра и нагрузочную способность блока питания. При пульсациях выше допустимых заменить блок питания.",
+      "impact": "Нестабильное питание повышает шум приёмника и даёт ложные срабатывания."
+    },
+    {
+      "code": "COIL_IMBALANCE",
+      "title": "Нарушение баланса катушек",
+      "signature": {"coil_balance": 1, "phase_offset": 0},
+      "require": ["coil_balance"],
+      "recommendation": "Осмотреть рамку и катушки: проверить крепления, следы ударов и попадание влаги. Выполнить балансировку катушек и калибровку на контрольных образцах.",
+      "impact": "Растёт остаточный сигнал, снижается чувствительность."
+    },
+    {
+      "code": "EMI",
+      "title": "Внешние электромагнитные помехи",
+      "signature": {"rx_noise": 1},
+      "require": ["rx_noise"],
+      "exclude": ["psu_ripple"],
+      "recommendation": "Найти источник помех рядом с устройством (сварка, частотные приводы, рации, новое оборудование). Проверить экранирование и заземление кабеля приёмной катушки, при необходимости сменить рабочую частоту.",
+      "impact": "Ложные срабатывания и пропуск мелких предметов."
+    },
+    {
+      "code": "TX_DRIVER",
+      "title": "Деградация выходного каскада передатчика",
+      "signature": {"tx_current": -1},
+      "require": ["tx_current"],
+      "recommendation": "Проверить транзисторы выходного каскада и контакты разъёма передающей катушки. При дальнейшем падении тока заменить силовой модуль передатчика.",
+      "impact": "Ослабевает зондирующее поле, снижается глубина и надёжность обнаружения."
+    },
+    {
+      "code": "COMM_FAULT",
+      "title": "Нестабильная связь с устройством",
+      "signature": {"comm_errors": 1},
+      "require": ["comm_errors"],
+      "recommendation": "Проверить кабель, разъёмы и сетевой порт, затем настройки обмена. При повторении заменить кабель или коммуникационный модуль.",
+      "impact": "Возможна потеря диагностических данных и событий."
+    },
+    {
+      "code": "CONTROLLER_OVERLOAD",
+      "title": "Перегрузка управляющего контроллера",
+      "signature": {"cpu_load": 1},
+      "require": ["cpu_load"],
+      "recommendation": "Проверить журнал ПО на зависшие процессы, перезагрузить контроллер и обновить прошивку до актуальной версии.",
+      "impact": "Задержки обработки сигнала, возможны пропуски срабатываний."
+    }
+  ]
+}

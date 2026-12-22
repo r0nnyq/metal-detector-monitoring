@@ -1,0 +1,26 @@
+{
+  "server": "http://127.0.0.1:8000",
+  "send_seconds": 5,
+  "modbus": [
+    {
+      "device_id": "MD-101", "host": "192.168.1.50", "port": 502, "unit": 1, "every_seconds": 60,
+      "registers": [
+        {"param": "supply_voltage", "address": 0, "type": "uint16", "scale": 0.01},
+        {"param": "tx_current", "address": 1, "type": "uint16", "scale": 0.001},
+        {"param": "phase_offset", "address": 2, "type": "int16", "scale": 0.01},
+        {"param": "board_temp", "address": 10, "type": "float32", "word_order": "big", "table": "input"}
+      ]
+    }
+  ],
+  "mqtt": [
+    {
+      "host": "192.168.1.10", "port": 1883, "topic": "detectors/+/status", "username": "", "tls": false,
+      "time_field": "time",
+      "fields": [
+        {"param": "supply_voltage", "field": "voltage"},
+        {"param": "rx_noise", "field": "noise_uv"},
+        {"param": "fan_rpm", "field": "fan"}
+      ]
+    }
+  ]
+}

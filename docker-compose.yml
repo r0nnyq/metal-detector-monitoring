@@ -1,0 +1,21 @@
+services:
+  # Демонстрация: docker compose up demo
+  demo:
+    build: .
+    command: ["demo", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["demo-data:/data"]
+
+  # Реальные данные: MDMON_API_KEY=... docker compose --profile prod up server
+  server:
+    build: .
+    profiles: ["prod"]
+    environment:
+      MDMON_API_KEY: ${MDMON_API_KEY:-}
+    ports: ["8000:8000"]
+    volumes: ["server-data:/data"]
+    restart: unless-stopped
+
+volumes:
+  demo-data:
+  server-data:
