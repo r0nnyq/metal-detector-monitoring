@@ -25,6 +25,7 @@ from .storage import Storage
 
 log = logging.getLogger("mdmon")
 Offset = Annotated[int, Query(ge=-840, le=840, description="Часовой пояс отчёта: смещение от UTC, минуты")]
+EARLIEST = 1_577_836_800  # 1 января 2020 года
 SENSITIVITY = {"low": "пониженная", "normal": "обычная", "high": "повышенная"}
 DeviceId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 
@@ -200,6 +201,11 @@ def create_app(cfg: Config | None = None, engine: Engine | None = None, api_key:
             raise HTTPException(404, f"Устройство {device_id} не зарегистрировано")
         return dev
 
+    def check_time(ts: int | None, prefix: str = "") -> None:
+        """Сбитые часы прибора испортили бы историю и период изучения нормы."""
+        if engine.clock == "wall" and ts and not EARLIEST <= ts <= time.time() + 600:
+            raise HTTPException(422, f"{prefix}неверное время измерения, проверьте часы устройства")
+
     @app.get("/api/v1/health", tags=["Сервис"], summary="Проверка работоспособности")
     def health() -> dict:
         return {"status": "ok", "version": __version__, "model_trained": engine.models is not None}
@@ -346,8 +352,7 @@ def create_app(cfg: Config | None = None, engine: Engine | None = None, api_key:
                 raise HTTPException(422, f"Элемент {n}: нет ни одного значения")
             if any(v is not None and not math.isfinite(v) for v in m.values.values()):
                 raise HTTPException(422, f"Элемент {n}: значения должны быть конечными числами")
-            if engine.clock == "wall" and m.ts and m.ts > received + 600:
-                raise HTTPException(422, f"Элемент {n}: время измерения в будущем, проверьте часы устройства")
+            check_time(m.ts, f"Элемент {n}: ")
             rows.append((m.device_id, m.ts or received, m.values))
         store.add_telemetry(rows)
         worker.mark({r[0] for r in rows})
@@ -357,6 +362,7 @@ def create_app(cfg: Config | None = None, engine: Engine | None = None, api_key:
     @api.post("/events", tags=["События"], status_code=202, summary="Передать событие устройства")
     def add_event(e: EventIn, _: Ingestor) -> dict:
         need(e.device_id)
+        check_time(e.ts)
         store.add_events([(e.device_id, e.ts or int(time.time()), e.code, e.level, e.message)])
         return {"accepted": 1}
 

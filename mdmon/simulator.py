@@ -37,6 +37,7 @@ class DeviceSpec:
     faults: list[FaultSpec] = field(default_factory=list)
     offline_from: int | None = None
     shift_from: int | None = None  # после замены узла прибор исправен, но показания другие
+    weekends_off: bool = False  # в выходные прибором почти не пользуются
     model: str = "MD-X200"
     firmware: str = "2.4.1"
 
@@ -58,6 +59,8 @@ def generate(cfg: Config, dev: DeviceSpec, ts: np.ndarray) -> pd.DataFrame:
     hour = (ts % DAY) / HOUR
     day_cycle = np.sin(2 * np.pi * (hour - 9) / 24)
     work = 1 / (1 + np.exp(-(hour - 8) * 2)) * 1 / (1 + np.exp((hour - 19) * 2))
+    if dev.weekends_off:
+        work = work * ((ts // DAY + 3) % 7 < 5)  # 1 января 1970 года — четверг
 
     noise = {p.key: rng.normal(0, p.noise, n) for p in cfg.parameters}
     off = {p.key: traits.normal(0, p.noise * 1.5) for p in cfg.parameters}

@@ -22,6 +22,7 @@ from .trend import forecast
 log = logging.getLogger("mdmon")
 DAY = 86400
 FORMAT = 2
+MIN_FLEET = 6  # с меньшим числом одинаковых приборов сравнивать нормы бессмысленно
 METHODS = {"threshold": "Допустимые пределы", "statistics": "Отклонение от нормы устройства", "ml": "Модель аномалий"}
 
 
@@ -37,6 +38,7 @@ class Engine:
         self.models: AnomalyModels | None = None
         self.baselines: dict[str, list[dict]] = {}
         self.trained_at: int | None = None
+        self._fleet: dict[str, dict[str, tuple[float, float]]] | None = None
         self.state: dict[str, dict] = {}
         self._lock = threading.RLock()
         if self.model_path.exists():
@@ -66,11 +68,48 @@ class Engine:
         days = self.cfg.analysis["relearn_days" if era else "baseline_days"]
         return (first, first + int(days * DAY)) if first is not None else None
 
-    def _fit(self, df: pd.DataFrame) -> tuple[dict, pd.DataFrame] | None:
-        smooth = ft.smooth_features(self.cfg, ft.resample(self.cfg, df))
-        if len(smooth.dropna(how="all")) < self.cfg.analysis["min_baseline_samples"]:
+    def _fit(self, df: pd.DataFrame, previous: dict | None = None) -> tuple[dict, pd.DataFrame] | None:
+        """Норма по периоду df или None, если данных меньше четверти полного периода либо меньше суток."""
+        a, per_day = self.cfg.analysis, 1440 / self.cfg.sampling_minutes
+        grid = ft.resample(self.cfg, df)
+        if grid.empty:
             return None
-        return ft.fit_baseline(self.cfg, smooth), smooth
+        smooth = ft.smooth_features(self.cfg, grid)
+        need = max(a["baseline_days"] * per_day / 4, per_day) if previous is None else per_day
+        if len(smooth.dropna(how="all")) < need:
+            return None
+        return {"from": int(df.index[0]), "base": ft.fit_baseline(self.cfg, smooth, previous, ft.period(self.cfg, df)),
+                "doubts": ft.review_baseline(self.cfg, grid, smooth)}, smooth
+
+    def _previous(self, device_id: str, start: int) -> dict | None:
+        """Норма, действовавшая до момента start."""
+        eras = [e for e in self.baselines.get(device_id, []) if e["from"] < start]
+        return eras[-1]["base"] if eras else None
+
+    def doubts(self, dev: dict) -> list[str]:
+        """Почему норме устройства нельзя полностью доверять."""
+        if not self.baseline(dev["id"], dev["baseline_from"] or 0):
+            return []
+        era = self.baselines[dev["id"]][-1]
+        out = list(era.get("doubts", []))
+        if self._fleet is None:
+            groups: dict[str, list[dict]] = {}
+            for d in self.store.devices():
+                if d["model"] and (e := self.baselines.get(d["id"])):
+                    groups.setdefault(d["model"], []).append(e[-1]["base"])
+            self._fleet = {}
+            for model, bases in groups.items():
+                if len(bases) >= MIN_FLEET:
+                    centers = pd.DataFrame([{k: b[k]["center"] for k in b} for b in bases])
+                    mid = centers.median()
+                    spread = (centers - mid).abs().median() * 1.4826
+                    self._fleet[model] = {k: (float(mid[k]), max(float(spread[k]), self.cfg.param(k).noise * 1.5))
+                                          for k in centers}
+        for k, (mid, spread) in self._fleet.get(dev["model"], {}).items():
+            name = self.cfg.param(k).name
+            if abs(era["base"][k]["center"] - mid) > 5 * spread and not any(d.startswith(name) for d in out):
+                out.append(f"{name}: норма заметно отличается от других приборов этой модели")
+        return out
 
     def train(self, frames: dict[str, pd.DataFrame] | None = None) -> dict:
         """Обучает норму устройств и ML-модели на периодах нормальной работы."""
@@ -80,18 +119,21 @@ class Engine:
                       for d in self.store.devices() if (w := self._learn_window(d))}
         fitted, parts, skipped = {}, [], []
         for dev, df in frames.items():
-            if (fit := self._fit(df)) is None:
+            if df.empty or (fit := self._fit(df, self._previous(dev, int(df.index[0])))) is None:
                 skipped.append(dev)
                 continue
-            fitted[dev] = {"from": int(df.index[0]), "base": fit[0]}
-            parts.append(ft.normalize(fit[1], fit[0]))
+            fitted[dev] = fit[0]
+            parts.append(ft.normalize(fit[1], fit[0]["base"]))
         if not parts:
             raise NotTrained("Недостаточно данных: нужен период нормальной работы хотя бы одного устройства")
+        # Приборы с сомнительной нормой не должны учить модель тому, что неисправность — это нормально.
+        good = [p for p, era in zip(parts, fitted.values(), strict=True) if not era["doubts"]]
+        parts = good or parts
         models = AnomalyModels(a["ml_quantile"], a["ml_margin"]).fit(pd.concat(parts))
         with self._lock:
             for dev, era in fitted.items():
                 self.baselines[dev] = [e for e in self.baselines.get(dev, []) if e["from"] < era["from"]] + [era]
-            self.models, self.trained_at = models, int(time.time())
+            self.models, self.trained_at, self._fleet = models, int(time.time()), None
             self.state.clear()
             self._save()
         return self.info() | {"skipped": skipped}
@@ -101,12 +143,20 @@ class Engine:
         window = self._learn_window(dev)
         if self.models is None or window is None or self.baseline(dev["id"], dev["baseline_from"] or 0):
             return
-        if self.store.bounds(dev["id"])[1] < window[1]:
+        last = self.store.bounds(dev["id"])[1]
+        if last < window[1]:
             return
-        if fit := self._fit(self.store.telemetry(dev["id"], *window)):
-            self.baselines.setdefault(dev["id"], []).append({"from": window[0], "base": fit[0]})
-            self._save()
-            self.store.add_events([(dev["id"], window[1], "NORM_LEARNED", "info", "Норма устройства изучена")])
+        # Если из-за обрывов связи данных за период не хватило, он продлевается до нужного объёма.
+        previous = self._previous(dev["id"], window[0])
+        for end in (window[1], last):
+            if fit := self._fit(self.store.telemetry(dev["id"], window[0], end), previous):
+                self.baselines.setdefault(dev["id"], []).append(fit[0])
+                self._fleet = None
+                self._save()
+                doubts = self.doubts(dev)
+                self.store.add_events([(dev["id"], end, "NORM_LEARNED", "warning" if doubts else "info",
+                                        "Норма устройства изучена" + (f", но вызывает сомнения. {'; '.join(doubts)}" if doubts else ""))])
+                return
 
     def _save(self) -> None:
         self.model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,18 +187,20 @@ class Engine:
         return pd.concat(parts) if parts else pd.Series(dtype=float)
 
     # --- анализ -----------------------------------------------------------
-    def detect(self, device_id: str, df: pd.DataFrame, era: int = 0, sensitivity: str = "normal") -> dict:
-        """Анализ одного устройства без записи в базу."""
+    def detect(self, device_id: str, df: pd.DataFrame, era: int = 0, sensitivity: str = "normal",
+               start: int = 0) -> dict:
+        """Анализ одного устройства без записи в базу. Измерения до start нужны только для сглаживания."""
         cfg, a = self.cfg, self.cfg.analysis
         grid = ft.resample(cfg, df)
         smooth = ft.smooth_features(cfg, grid)
+        grid, smooth = grid[grid.index >= start], smooth[smooth.index >= start]
         base = self.baseline(device_id, era)
         tolerance = float(a["sensitivity"][sensitivity])
         run, gap = int(a["min_run_samples"]), int(a["merge_gap_samples"])
         ts = grid.index.to_numpy()
         hits: list[dict] = []
 
-        def collect(flags: np.ndarray, method: str, level: int, param: str | None) -> None:
+        def collect(flags: np.ndarray, method: str, level: int, param: str | None, run: int = run) -> None:
             for s, e, d in ft.segments(flags, run, gap):
                 hits.append({"method": method, "level": level, "param": param, "s": s, "e": e, "d": d})
 
@@ -171,7 +223,8 @@ class Engine:
             for k in z.columns:
                 collect(z[k].abs().to_numpy() > a["z_warn"] * tolerance, "statistics", 1, k)
             scores = self.models.score(z)
-            collect(scores["score"].to_numpy() > tolerance, "ml", 1, None)
+            # Один короткий всплеск держится в сглаженных данных целое окно, поэтому модель ждёт дольше окна.
+            collect(scores["score"].to_numpy() > tolerance, "ml", 1, None, int(a["ml_min_run_samples"]))
 
         return {"grid": grid, "z": z, "scores": scores, "incidents": self._incidents(hits, ts, z, grid),
                 "forecast": forecast(cfg, grid, base) if base is not None else []}
@@ -235,20 +288,25 @@ class Engine:
                 last_any = self.store.bounds(device_id)[1]
                 self.state[device_id] = {
                     "status": "ok" if last_any else "no_data", "health": None, "last_ts": last_any, "values": [],
-                    "forecast": [], "learned": False, "learning_until": None, "ml_score": None,
+                    "forecast": [], "learned": False, "learning_until": None, "norm_doubts": [], "ml_score": None,
                     "summary": "Ожидаются данные после ремонта" if last_any else "Нет данных"}
                 return self.state[device_id]
             self._learn_new_norm(dev)
             start = max(since, 0 if full else last - int(a["window_days"] * DAY))
             era = dev["baseline_from"] or 0
-            res = self.detect(device_id, self.store.telemetry(device_id, start), era, dev["sensitivity"])
+            warm = int(a["smooth_samples"] * self.cfg.sampling_minutes * 60)
+            step = self.cfg.sampling_minutes * 60
+            res = self.detect(device_id, self.store.telemetry(device_id, max(since, start - warm)), era,
+                              dev["sensitivity"], start // step * step)
             self.store.sync_incidents(device_id, res["incidents"], start, int(a["incident_gap_hours"] * 3600))
             state = self._status(device_id, res, last)
             state["learned"] = self.baseline(device_id, era) is not None
             window = self._learn_window(dev)
-            state["learning_until"] = window[1] if not state["learned"] and self.models and window else None
-            if state["learning_until"] and state["status"] == "ok":
-                state["summary"] = "Изучается норма устройства"
+            learning = not state["learned"] and self.models is not None and window is not None
+            state["learning_until"] = window[1] if learning and window[1] > last else None
+            state["norm_doubts"] = self.doubts(dev)
+            if learning and state["status"] == "ok":
+                state["summary"] = "Изучается норма устройства" + ("" if state["learning_until"] else ": пока мало данных")
             self.state[device_id] = state
             return state
 
@@ -295,7 +353,11 @@ class Engine:
     def status(self, device_id: str) -> dict:
         with self._lock:
             s = self.state.get(device_id) or self.analyze(device_id)
-        # Потеря связи определяется по времени, а не по приходу данных.
-        if s["last_ts"] and self.now() - s["last_ts"] > self.cfg.offline_after_minutes * 60:
-            return s | {"status": "offline", "summary": "Нет связи с устройством"}
+        # Потеря связи определяется по последнему измерению, даже если оно ещё ждёт анализа.
+        limit = self.now() - self.cfg.offline_after_minutes * 60
+        if s["last_ts"] and s["last_ts"] < limit:
+            last = self.store.bounds(device_id)[1]
+            if last < limit:
+                return s | {"status": "offline", "summary": "Нет связи с устройством"}
+            return s | {"last_ts": last}
         return s

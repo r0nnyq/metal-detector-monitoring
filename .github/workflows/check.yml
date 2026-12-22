@@ -1,0 +1,83 @@
+name: Проверка
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Тесты (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13"}
+          - {os: windows-latest, python: "3.11"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}", cache: pip, cache-dependency-path: "requirements*.txt"}
+      - run: pip install -q -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  start-bat:
+    name: Запуск start.bat на Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: Первый запуск и запуск после прерванной установки
+        shell: pwsh
+        run: |
+          function Start-And-Check($label) {
+            $p = Start-Process cmd -ArgumentList '/c start.bat > start.log 2>&1' -PassThru
+            $ok = $false
+            foreach ($i in 1..150) {
+              Start-Sleep 2
+              try { if ((Invoke-RestMethod http://127.0.0.1:8000/api/v1/health).model_trained) { $ok = $true; break } } catch {}
+            }
+            Get-Content start.log
+            taskkill /T /F /PID $p.Id | Out-Null
+            Start-Sleep 3
+            if (-not $ok) { throw "$label`: программа не запустилась" }
+            Write-Host "$label`: программа работает"
+          }
+          Start-And-Check 'Первый запуск'
+          Remove-Item .venv\Lib\site-packages\pip -Recurse -Force
+          Start-And-Check 'После прерванной установки'
+
+  docker:
+    name: Docker и PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Демонстрация в контейнере
+        run: |
+          docker compose up -d --build demo
+          curl -sf --retry 40 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/api/v1/health
+          docker compose down
+      - name: Рабочий сервер в контейнере
+        run: |
+          docker compose --profile prod run --rm -e MDMON_NEW_PASSWORD=check-password server user admin --role admin
+          docker compose --profile prod up -d server
+          curl -sf --retry 40 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/api/v1/health
+          docker compose --profile prod down
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: "requirements*.txt"}
+      - run: pip install -q -r requirements-dev.txt
+      - run: python -m pytest -q
+        env: {MDMON_TEST_PG: "postgresql://postgres@127.0.0.1:5433/postgres"}

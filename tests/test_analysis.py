@@ -148,3 +148,99 @@ def test_parts_of_one_measurement_are_merged(store):
     store.add_telemetry([("D1", 100, {"rx_noise": 12.0})])
     row = store.telemetry("D1").loc[100]
     assert (row["tx_current"], row["rx_noise"]) == (1.5, 12.0)
+
+
+# --- норма --------------------------------------------------------------
+MONDAY = START - (START // DAY + 3) % 7 * DAY
+
+
+def series(days, start=0, seed=300, **kw):
+    ts = np.arange(MONDAY + start * DAY, MONDAY + days * DAY, 300)
+    return generate(CFG, DeviceSpec("N", "", "", seed, **kw), ts)
+
+
+def learned(tmp_path, *fleet):
+    """Обучает систему на парке: (номер, данные)."""
+    store = Storage(tmp_path / "n.db", CFG.keys)
+    e = Engine(CFG, store, tmp_path / "n.joblib", clock="data")
+    for name, data in fleet:
+        store.upsert_device({"id": name, "name": name, "model": "M"})
+        store.add_frame(name, data)
+    e.train()
+    return e
+
+
+def test_idle_weekends_do_not_cause_false_alarms(tmp_path):
+    fleet = [(f"W{i}", series(21, seed=300 + i, weekends_off=True)) for i in range(6)]
+    e = learned(tmp_path, *fleet)
+    # Модель изредка замечает случайную серию ошибок связи, но рабочая загрузка тревогой быть не должна.
+    found = [f for n, d in fleet for i in e.detect(n, d)["incidents"] for f in i["body"]["findings"]]
+    assert [f["param"] for f in found if f["method"] == "statistics"] == [] and len(found) <= 1
+
+
+def test_norm_learned_on_weekend_after_repair_survives_monday(tmp_path):
+    repair = MONDAY + 12 * DAY  # суббота
+    data = series(21, weekends_off=True, shift_from=repair)
+    e = learned(tmp_path, ("R", data[data.index < repair]))
+    e.store.maintenance("R", repair, "Ремонт", True)
+    e.store.add_frame("R", data[data.index >= repair])
+    assert e.analyze("R", full=True)["learned"]
+    assert e.store.incidents("R") == []
+
+
+@pytest.mark.parametrize("every", [2, 3])
+def test_device_may_report_less_often_than_the_grid(tmp_path, every):
+    data = series(12, faults=[FaultSpec("PSU_DEGRADATION", MONDAY + 9 * DAY, 48)]).iloc[::every]
+    e = learned(tmp_path, ("S", data))
+    found = e.detect("S", data)["incidents"]
+    assert [i["body"]["cause"]["code"] for i in found] == ["PSU_DEGRADATION"]
+
+
+def test_learning_period_is_extended_when_data_was_lost(tmp_path):
+    repair = MONDAY + 8 * DAY
+    data = series(14)
+    e = learned(tmp_path, ("L", data[data.index < repair]))
+    e.store.maintenance("L", repair, "Ремонт", True)
+    after = data[data.index >= repair]
+    e.store.add_frame("L", after[after.index < repair + DAY // 4])
+    late = after[after.index >= repair + 3 * DAY]  # связь пропадала почти на трое суток
+    e.store.add_frame("L", late[late.index < repair + 3 * DAY + DAY // 4])
+    s = e.analyze("L")
+    assert not s["learned"] and s["learning_until"] is None and "мало данных" in s["summary"]
+    e.store.add_frame("L", late)
+    assert e.analyze("L")["learned"]
+
+
+def test_norm_of_already_faulty_device_is_questioned(tmp_path):
+    old, now = FaultSpec("OSC_DRIFT", MONDAY - 9 * DAY, 24, 0.5), FaultSpec("PSU_DEGRADATION", MONDAY + DAY, 120, 0.9)
+    e = learned(tmp_path, *((f"H{i}", series(7, seed=400 + i, weekends_off=i % 2 == 0)) for i in range(8)),
+                ("OLD", series(7, seed=420, faults=[old])), ("NOW", series(7, seed=421, faults=[now])))
+    doubts = {d["id"]: e.doubts(d) for d in e.store.devices()}
+    assert {k for k, v in doubts.items() if v} == {"OLD", "NOW"}
+    assert "отличается от других" in " ".join(doubts["OLD"])
+    assert e.analyze("NOW")["norm_doubts"] == doubts["NOW"]
+
+
+def test_short_burst_of_link_errors_is_not_an_incident(tmp_path):
+    data = series(10)
+    e = learned(tmp_path, ("B", data))
+    data.loc[MONDAY + 9 * DAY:MONDAY + 9 * DAY + 1500, "comm_errors"] = 1.0  # шесть ошибок за полчаса
+    assert e.detect("B", data)["incidents"] == []
+
+
+def test_link_status_does_not_wait_for_analysis(tmp_path):
+    """Пока анализ не успевает за потоком данных, исправный прибор не должен считаться пропавшим."""
+    data = series(9)
+    e = learned(tmp_path, ("Q", data[data.index < MONDAY + 8 * DAY]))
+    e.analyze("Q")
+    e.store.add_frame("Q", data)
+    assert e.status("Q")["status"] == "ok" and e.status("Q")["last_ts"] == data.index[-1]
+
+
+def test_window_edge_gives_same_result_as_full_history(tmp_path):
+    data = series(12)
+    e = learned(tmp_path, ("E", data))
+    start = MONDAY + 9 * DAY
+    full = e.detect("E", data)["scores"]["score"]
+    part = e.detect("E", data[data.index >= start - 3600], start=start)["scores"]["score"]
+    assert part.index[0] == start and np.allclose(part, full[full.index >= start], equal_nan=True)

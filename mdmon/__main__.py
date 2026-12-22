@@ -1,4 +1,4 @@
-"""Команды: python -m mdmon demo | serve | user | gateway | agent | train | evaluate."""
+"""Команды: python -m mdmon demo | serve | user | gateway | train | evaluate."""
 
 from __future__ import annotations
 

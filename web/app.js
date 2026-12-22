@@ -231,10 +231,13 @@ function deviceHead(d) {
         can('engineer') && d.can_break ? el('button', {class: 'btn', onclick: () => breakDialog(d)}, 'Сломать прибор') : null,
         can('engineer') ? el('button', {class: 'btn', onclick: () => repairDialog(d)}, 'Отметить ремонт') : null,
         el('button', {class: 'btn', onclick: () => openReport(`devices/${d.id}/report?${zone()}`)}, 'Отчёт об отклонениях'))),
+    d.norm_doubts.length ? el('div', {class: 'panel doubt', role: 'note'}, el('b', {}, 'Норма этого прибора вызывает сомнения'),
+      el('ul', {}, d.norm_doubts.map(t => el('li', {}, t))),
+      el('p', {}, 'Возможно, прибор был неисправен, когда система изучала его норму. Проверьте его, затем нажмите «Отметить ремонт» и выберите изучение нормы заново.')) : null,
     inc ? diagnosis(d, inc) : el('div', {class: 'panel empty', style: 'margin-top:20px'},
       !d.values.length ? `${d.summary}.` : d.learning_until ? `Система изучает норму этого устройства, осталось примерно ${span(d.learning_until - d.now)}. До этого проверяются только допустимые пределы.`
-        : !d.learned ? 'Норма устройства ещё не изучена. Проверяются только допустимые пределы.' : 'Отклонений нет, параметры в пределах нормы этого устройства.'),
-  ];
+        : !d.learned ? 'Норма устройства ещё не изучена. Проверяются только допустимые пределы.' : d.norm_doubts.length ? 'Отклонений от изученной нормы нет.' : 'Отклонений нет, параметры в пределах нормы этого устройства.'),
+  ].filter(Boolean);
 }
 function diagnosis(d, inc) {
   const c = inc.cause;

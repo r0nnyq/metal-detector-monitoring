@@ -138,3 +138,12 @@ def test_logout_ends_session(make):
     token = c.cookies["session"]
     c.post("/api/v1/logout")
     assert make().get("/api/v1/me", cookies={"session": token}).status_code == 401
+
+
+@pytest.mark.parametrize("ts", [5000, int(time.time()) + 3600])
+def test_wrong_device_clock_is_rejected(client, ts):
+    """Одно измерение из 1970 года навсегда сдвинуло бы период изучения нормы."""
+    client.post("/api/v1/devices", json={"id": "C-1", "name": "Рамка"})
+    r = client.post("/api/v1/telemetry", json=[{"device_id": "C-1", "ts": ts, "values": {"tx_current": 1.5}}])
+    assert r.status_code == 422 and "часы" in r.json()["detail"]
+    assert client.post("/api/v1/events", json={"device_id": "C-1", "ts": ts, "code": "X", "message": "x"}).status_code == 422

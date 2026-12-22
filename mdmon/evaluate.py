@@ -1,7 +1,7 @@
 """Проверка качества на случайном синтетическом парке.
 
 Парк не совпадает с демонстрационным: другие устройства, моменты начала,
-скорость развития и тяжесть неисправностей. Момент начала известен точно,
+скорость развития и тяжесть неисправностей. Половина приборов в выходные не загружена. Момент начала известен точно,
 поэтому можно посчитать пропуски, задержку и ложные срабатывания.
 """
 
@@ -32,7 +32,8 @@ def evaluate(cfg: Config, per_fault: int = 10, healthy: int = 40, seed: int = 20
         if code:
             faults = [FaultSpec(code, start + int(rng.uniform(9, 16) * DAY),
                                 float(rng.uniform(24, 240)), float(rng.uniform(0.3, 1.2)))]
-        fleet.append(DeviceSpec(f"T-{i:03d}", "", "", int(rng.integers(1_000, 1_000_000_000)), faults))
+        fleet.append(DeviceSpec(f"T-{i:03d}", "", "", int(rng.integers(1_000, 1_000_000_000)), faults,
+                                weekends_off=i % 2 == 1))
 
     frames = {d.id: generate(cfg, d, ts) for d in fleet}
     with tempfile.TemporaryDirectory() as tmp:
